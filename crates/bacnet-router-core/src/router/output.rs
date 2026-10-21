@@ -9,7 +9,7 @@
 //! queues at most two tasks, and a frame's own output always comes before
 //! them, so the queue never fills.
 
-use super::config::{PortConfig, isolated, isolated_pair};
+use super::config::{PortConfig, closed, isolated, isolated_pair, routes};
 use super::counters::bump;
 use super::host::{Event, Host};
 use super::tasks::Task;
@@ -446,9 +446,9 @@ impl<
     }
 
     /// [`write_now`](Self::write_now) a frame's own fan-out to every port
-    /// but `except`. `host` hears of each port that will leave it out as too
-    /// long for its broadcast limit; the skip itself, and its count, come
-    /// when the send is polled.
+    /// that routes but `except`. `host` hears of each port that will leave
+    /// it out as too long for its broadcast limit; the skip itself, and its
+    /// count, come when the send is polled.
     pub(super) fn write_fan_out(
         &mut self,
         npdu: &Npdu<'_>,
@@ -461,6 +461,10 @@ impl<
         }
         let octets = self.out.current.len;
         let ports = &self.ports[..self.port_count];
+        let forwarding = self.forwarding_ports;
+        if closed(ports, forwarding, usize::from(except.0)) {
+            return true;
+        }
         let listed = matches!(
             kind,
             Kind::Relay(
@@ -487,7 +491,10 @@ impl<
         }
         for (index, config) in ports.iter().enumerate() {
             let port = PortId(index as u8);
-            if port == except || isolated_pair(ports, except, port) {
+            if port == except
+                || isolated_pair(ports, except, port)
+                || !routes(ports, forwarding, index)
+            {
                 continue;
             }
             let octets = if config.isolated && hidden_bytes != 0 {
@@ -600,11 +607,23 @@ impl<
             bump(&mut self.counters.egress_too_long);
             return None;
         }
+        let forwarding = self.forwarding_ports;
+        // The router's own application's fan-out, from no port or from the
+        // port whose address it uses, may go on every port, as a node's
+        // may on its own link.
+        let own = current.tag == Tag::Originate || usize::from(current.port.0) >= ports.len();
+        // Nothing else crosses from a port that doesn't route.
+        if !own && closed(ports, forwarding, usize::from(current.port.0)) {
+            current.active = false;
+            return None;
+        }
         while usize::from(current.next) < ports.len() {
             // At most 255 ports, so the index fits in a u8.
             let port = PortId(current.next as u8);
             current.next += 1;
-            if !current.eligible(ports, port) {
+            if !current.eligible(ports, port)
+                || (!own && !routes(ports, forwarding, usize::from(port.0)))
+            {
                 continue;
             }
             if fits(port, true) {

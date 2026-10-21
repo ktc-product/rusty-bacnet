@@ -1,7 +1,7 @@
 //! Outputs that wait in the queue, and how each is written when polled.
 
 use super::Storage;
-use super::config::{PortConfig, isolated_pair};
+use super::config::{PortConfig, closed, isolated_pair, routes};
 use super::counters::bump;
 use super::output::{Cause, Current, Kind, Target};
 use crate::discovery::{Gap, Omitted};
@@ -198,11 +198,13 @@ fn write_with_header(
     Some(at + data(&mut scratch[at..])?)
 }
 
-/// The routes from network `from` on that have a wire Port ID, ascending,
-/// as (network, Port ID).
+/// The routes from network `from` on that have a wire Port ID, through
+/// ports that route (`forwarding` of `ports` forward), ascending, as
+/// (network, Port ID).
 fn wire_entries<'a, G, const R: usize, const H: usize>(
     table: &'a Table<R, H>,
     ports: &'a [PortConfig<G>],
+    forwarding: usize,
     requester: PortId,
     from: u32,
 ) -> impl Iterator<Item = (u16, u8)> + Clone + 'a {
@@ -210,19 +212,24 @@ fn wire_entries<'a, G, const R: usize, const H: usize>(
         .routes()
         .filter(move |(network, _)| u32::from(*network) >= from)
         .filter(move |(_, route)| !isolated_pair(ports, requester, route.port()))
+        .filter(move |(_, route)| !closed(ports, forwarding, usize::from(route.port().0)))
         .filter_map(|(network, route)| Some((network, route.port().wire_id()?)))
 }
 
-/// Every other port's network, in port order.
+/// Every other port's network that routes (`forwarding` of `ports`
+/// forward), in port order.
 fn other_networks<G>(
     ports: &[PortConfig<G>],
+    forwarding: usize,
     port: PortId,
 ) -> impl Iterator<Item = u16> + Clone + '_ {
     ports
         .iter()
         .enumerate()
         .filter(move |(index, _)| {
-            *index != usize::from(port.0) && !isolated_pair(ports, port, PortId(*index as u8))
+            *index != usize::from(port.0)
+                && !isolated_pair(ports, port, PortId(*index as u8))
+                && routes(ports, forwarding, *index)
         })
         .map(|(_, config)| config.network)
 }
@@ -272,7 +279,8 @@ impl<
                 Some((len, Kind::Reject(task.reason), Cause::Ingress, target))
             }
             TaskKind::IAmAnswer => {
-                let ports = &self.ports;
+                let ports = &self.ports[..self.port_count];
+                let forwarding = self.forwarding_ports;
                 let mut others = self
                     .table
                     .routes()
@@ -280,6 +288,7 @@ impl<
                         route.port() != task.port
                             && !isolated_pair(ports, task.port, route.port())
                             && route.reachability() != Reachability::Unreachable
+                            && !closed(ports, forwarding, usize::from(route.port().0))
                     })
                     .map(|(network, _)| network)
                     .peekable();
@@ -343,7 +352,13 @@ impl<
                     .saturating_sub(header.encoded_len() + 1)
                     .min(501usize.saturating_sub(relayed + 1));
                 let per_ack = room / RoutingEntries::ENTRY_LEN;
-                let entries = wire_entries(&self.table, &self.ports, port, task.cursor);
+                let entries = wire_entries(
+                    &self.table,
+                    &self.ports[..self.port_count],
+                    self.forwarding_ports,
+                    port,
+                    task.cursor,
+                );
                 let mut remaining = entries.clone();
                 let last = remaining.by_ref().take(per_ack).last();
                 let more = remaining.next().is_some();
@@ -422,18 +437,23 @@ impl<
     }
 
     /// Write the next startup announcement from `cursor` (port index × 2 +
-    /// step): a Network-Number-Is with the port's number (Clause 6.4.20);
-    /// then an I-Am-Router listing every other port's network, in
-    /// port order, when there is another port. Returns its cursor and its
+    /// step), on a port that routes: a Network-Number-Is with the port's
+    /// number (Clause 6.4.20); then an I-Am-Router listing every other
+    /// routing port's network, in port order. Returns its cursor and its
     /// length (`None`: the writer refused it), or `None` when none is left.
     fn next_announcement(&mut self, cursor: u32) -> Option<(u32, Option<usize>)> {
         for at in cursor..self.announce_end() {
             let port = PortId((at >> 1) as u8);
+            if !self.routes(port) {
+                continue;
+            }
             if at & 1 == 0 {
                 return Some((at, self.write_number_is(port)));
             }
             if self.port_count > 1 {
-                let mut others = other_networks(&self.ports[..self.port_count], port).peekable();
+                let mut others =
+                    other_networks(&self.ports[..self.port_count], self.forwarding_ports, port)
+                        .peekable();
                 if others.peek().is_none() {
                     continue;
                 }

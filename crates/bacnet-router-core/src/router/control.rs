@@ -195,7 +195,9 @@ impl<
     /// to one the table lacks, it is passed on to every other port with
     /// SNET and SADR, and no DNET. Scoped to one reached through the
     /// arrival port, it is left to the router there: the clause searches
-    /// only for a network the table lacks. Network 0 is refused.
+    /// only for a network the table lacks. Scoped to one reached through a
+    /// port that doesn't route, it is neither answered nor passed on.
+    /// Network 0 is refused.
     ///
     /// One whose SNET and SADR name the router itself is its own search
     /// come back round a loop, and is dropped (#2021). Nothing else bounds
@@ -222,6 +224,8 @@ impl<
         };
         match self.table.lookup(network) {
             Some(route) if route.port() == at.port => return Received::Handled,
+            // Behind a port that doesn't route: neither answered nor passed on.
+            Some(route) if self.closed(usize::from(route.port().0)) => return Received::Handled,
             // Behind another isolated port: not answered, and not searched
             // for either, as the table has it.
             Some(route) if super::config::isolated_pair(&self.ports, at.port, route.port()) => {

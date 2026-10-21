@@ -30,6 +30,7 @@ impl BACnetRouter {
         control: Arc<control_policy::ControlGate>,
         network_control: Option<AdmissionSender<ReceivedNetworkControl>>,
         engine_options: bacnet_router_core::router::Options,
+        not_forwarding: &[u16],
     ) -> Result<(Self, mpsc::Receiver<ReceivedApdu>, QueueAdmissionCounters), Error> {
         // One text, the variant by cause: no port at all, or more than a
         // routing table's Port ID can name.
@@ -59,6 +60,17 @@ impl BACnetRouter {
                             .with_value(port.network_number.into()),
                     ));
                 }
+            }
+            if let Some(network) = not_forwarding
+                .iter()
+                .find(|network| !seen.contains(*network))
+            {
+                return Err(Error::InvalidConfig(
+                    Refusal::new(
+                        "No router port is on network {}, so it can't start not forwarding",
+                    )
+                    .with_value((*network).into()),
+                ));
             }
         }
 
@@ -109,6 +121,7 @@ impl BACnetRouter {
                     },
                 );
                 config.isolated = port.isolated;
+                config.forwarding = !not_forwarding.contains(&port.network_number);
                 configs.push(config);
                 // Taken after that read; the task that follows it applies the
                 // value it holds first, so a change in between isn't lost.

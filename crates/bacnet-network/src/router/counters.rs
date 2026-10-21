@@ -102,4 +102,7 @@ pub struct Counters {
     /// I-Am-Router is counted to its end; a routing table Ack only up to
     /// the entry where the route cap ends its learning.
     pub isolated_refusals: u64,
+    /// Frames a port that doesn't forward dropped: an NPDU for another
+    /// network, or a network message.
+    pub not_routed: u64,
 }

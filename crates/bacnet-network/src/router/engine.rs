@@ -244,6 +244,7 @@ totals!(
     originated,
     isolated_drops,
     isolated_refusals,
+    not_routed,
     }
 );
 

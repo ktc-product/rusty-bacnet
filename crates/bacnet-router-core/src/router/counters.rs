@@ -105,6 +105,9 @@ pub struct Counters {
     /// I-Am-Router is counted to its end; a routing table Ack only up to
     /// the entry where the route cap ends its learning.
     pub isolated_refusals: u32,
+    /// Frames a port that doesn't route dropped: an NPDU for another network,
+    /// or a network message ([`PortConfig::forwarding`](super::PortConfig::forwarding)).
+    pub not_routed: u32,
 }
 
 impl Counters {
@@ -144,6 +147,7 @@ impl Counters {
         originated: 0,
         isolated_drops: 0,
         isolated_refusals: 0,
+        not_routed: 0,
     };
 }
 
