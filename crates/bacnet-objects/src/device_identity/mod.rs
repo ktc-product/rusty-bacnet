@@ -45,6 +45,7 @@ pub struct DeviceIdentity {
     device_uuid: [u8; 16],
     name: String,
     protocol_revision: ProtocolRevision,
+    apdu_timers: Option<(u32, u8)>,
 }
 
 impl DeviceIdentity {
@@ -72,6 +73,7 @@ impl DeviceIdentity {
             device_uuid: [0; 16],
             name: numbered_name("device-", instance),
             protocol_revision: ProtocolRevision::DEFAULT,
+            apdu_timers: None,
         })
     }
 
@@ -108,6 +110,13 @@ impl DeviceIdentity {
     /// The Protocol_Revision the device claims.
     pub fn protocol_revision(&self) -> ProtocolRevision {
         self.protocol_revision
+    }
+
+    /// Sets the APDU timeout and retry count the Device advertises as APDU_Timeout and
+    /// Number_Of_APDU_Retries, and the client of a session composed with this identity uses.
+    pub fn with_apdu_timers(mut self, timeout_ms: u32, retries: u8) -> Self {
+        self.apdu_timers = Some((timeout_ms, retries));
+        self
     }
 
     /// Sets the raw requested receive ceiling (at least 50 bytes).
@@ -355,6 +364,12 @@ impl DeviceIdentity {
     /// Segment timeout in milliseconds. The shared default is 5000 ms.
     pub fn apdu_segment_timeout_ms(&self) -> u64 {
         self.apdu_segment_timeout_ms
+    }
+
+    /// APDU timeout in milliseconds and retry count, when
+    /// [`with_apdu_timers`](Self::with_apdu_timers) set them.
+    pub fn apdu_timers(&self) -> Option<(u32, u8)> {
+        self.apdu_timers
     }
 
     /// Resolve the requested receive ceiling before any transport I/O.

@@ -647,9 +647,11 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     ///
     /// Truth direction: identity overrides the standalone `SessionConfig`
     /// 480 default for the client role max-APDU, and the client follows the
-    /// identity's segmentation (see [`client`](Self::client)); timers and
-    /// retries stay from `SessionConfig`. Startup resolves the ceiling
-    /// against the owned link.
+    /// identity's segmentation (see [`client`](Self::client)); its timers and
+    /// retries when
+    /// [`DeviceIdentity::with_apdu_timers`](crate::identity::DeviceIdentity::with_apdu_timers)
+    /// set them, otherwise they stay from `SessionConfig`. Startup resolves the
+    /// ceiling against the owned link.
     /// An absent database requests stock generation; an explicitly supplied
     /// database is preserved and its selected Device must match the resolved
     /// identity. Sessions without an identity keep the 480 default.
@@ -661,6 +663,12 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.client_config.max_apdu_length = identity.max_apdu_length();
         self.config.max_apdu_length = identity.max_apdu_length();
         crate::identity::apply_segmentation(&identity, &mut self.client_config);
+        if let Some((timeout_ms, retries)) = identity.apdu_timers() {
+            self.client_config.apdu_timeout_ms = u64::from(timeout_ms);
+            self.client_config.apdu_retries = retries;
+            self.config.apdu_timeout_ms = u64::from(timeout_ms);
+            self.config.apdu_retries = retries;
+        }
         self.identity = Some(identity);
         self
     }
@@ -1283,6 +1291,10 @@ mod client_pacing_tests;
 #[cfg(test)]
 #[path = "claim_on_link_tests.rs"]
 mod claim_on_link_tests;
+
+#[cfg(test)]
+#[path = "identity_tests.rs"]
+mod identity_tests;
 
 #[path = "device_identity.rs"]
 mod device_identity;

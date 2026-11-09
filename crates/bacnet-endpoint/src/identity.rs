@@ -44,9 +44,10 @@ pub fn client_config(identity: &DeviceIdentity) -> bacnet_client::client::Client
     config
 }
 
-/// Apply the Device's receive capacity and segmentation without changing
-/// the client's APDU timeout or retries. The client then does what the
-/// Device's segmentation says, as an endpoint session's client does
+/// Apply the Device's receive capacity and segmentation, and its APDU timers
+/// when [`DeviceIdentity::with_apdu_timers`] set them; otherwise the
+/// client's APDU timeout and retries stay the caller's. The client then does
+/// what the Device's segmentation says, as an endpoint session's client does
 /// (#2617): see [`EndpointSession::client`](crate::session::EndpointSession::client).
 pub fn apply_to_client_config(
     identity: &DeviceIdentity,
@@ -56,6 +57,10 @@ pub fn apply_to_client_config(
         bacnet_encoding::apdu::max_apdu_header_at_or_below(u32::from(identity.max_apdu_length()))
             .expect("validated identity exceeds the minimum message size");
     apply_segmentation(identity, config);
+    if let Some((timeout_ms, retries)) = identity.apdu_timers() {
+        config.apdu_timeout_ms = u64::from(timeout_ms);
+        config.apdu_retries = retries;
+    }
 }
 
 /// Have a client do what the Device's segmentation says (#2617):
