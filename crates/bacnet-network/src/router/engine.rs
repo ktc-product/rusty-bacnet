@@ -245,6 +245,7 @@ totals!(
     isolated_drops,
     isolated_refusals,
     not_routed,
+    behind_arrival_port,
     }
 );
 
