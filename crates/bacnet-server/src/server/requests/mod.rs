@@ -79,6 +79,8 @@ mod notification_class_durable_tests;
 #[cfg(test)]
 mod parameters_durable_tests;
 #[cfg(test)]
+mod peer_write_tests;
+#[cfg(test)]
 mod policy_inline_tests;
 #[cfg(test)]
 mod policy_off_task_tests;

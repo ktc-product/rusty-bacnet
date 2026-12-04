@@ -113,6 +113,16 @@ pub struct ServerConfig {
     /// with [`Error::protocol`]: a panic or an [`Error::reject`] is answered
     /// SERVICES / OTHER.
     pub on_reinitialize: Option<ReinitializeHandler>,
+    /// Optional hook told of each property a peer's WriteProperty or
+    /// WritePropertyMultiple wrote, once per property, in commit order. It
+    /// runs after the request's database guard is released and before the
+    /// reply is sent, so keep it quick and hand slow work to a task. A write
+    /// that failed is not reported; a NULL the property left as it was is,
+    /// since the write succeeded. Not called for writes through
+    /// [`BACnetServer::write_local`], for any other service (WriteGroup,
+    /// AtomicWriteFile, list or object services), or for the Device's
+    /// Audit_Notification_Recipient, which its Device writes itself.
+    pub on_peer_write: Option<PeerWriteHandler>,
     /// Told of each ReinitializeDevice the server accepts, after its own
     /// Audit record, under the same database guard: a node's source Audit
     /// on its seat records it too (#2617). Set by the node, not by an
@@ -267,6 +277,10 @@ impl std::fmt::Debug for ServerConfig {
                 "on_reinitialize",
                 &self.on_reinitialize.as_ref().map(|_| "<callback>"),
             )
+            .field(
+                "on_peer_write",
+                &self.on_peer_write.as_ref().map(|_| "<callback>"),
+            )
             .field("policy", &self.policy.as_ref().map(|_| "<policy>"))
             .field("audit_notification_sink", &self.audit_notification_sink)
             .field("dcc_password", &self.dcc_password.as_ref().map(|_| "***"))
@@ -348,6 +362,7 @@ impl Default for ServerConfig {
             time_sync_policy: TimeSyncPolicy::default(),
             on_time_sync: None,
             on_reinitialize: None,
+            on_peer_write: None,
             accepted_reinitialize_audit: None,
             mutation_policy: MutationPolicy::default(),
             policy: None,

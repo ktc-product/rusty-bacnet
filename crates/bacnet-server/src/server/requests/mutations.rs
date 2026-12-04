@@ -7,6 +7,7 @@ use crate::mutation::{
 };
 use crate::server::event_notifications::{commit_written_transition, committing};
 use crate::server::event_send::Settle;
+use crate::server::{PeerWrites, Recording};
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
 use bacnet_device_core::write::{self, WpmOutcome};
 use bacnet_objects::staging::StagingWritePlan;
@@ -226,6 +227,14 @@ impl Request<'_> {
         bacnet_device_core::reply::error_apdu(self.req.invoke_id, self.req.service_choice, error)
     }
 
+    /// Hand the writes this request committed to the application's
+    /// [`ServerConfig::on_peer_write`], if it set one.
+    fn report_peer_writes(&self, writes: PeerWrites) {
+        if let Some(handler) = &self.config.on_peer_write {
+            writes.report(handler, self.source_mac, self.source_network);
+        }
+    }
+
     fn simple_ack(&self) -> Apdu {
         Apdu::SimpleAck(SimpleAck {
             invoke_id: self.req.invoke_id,
@@ -276,6 +285,7 @@ impl Request<'_> {
         )
         .await;
         let database = db;
+        let mut peer_writes = PeerWrites::default();
         let (result, exact_changes, plans, schedule_cov) = {
             let mut db = db.write().await;
             let snapshots = bacnet_device_core::cov::life_safety::LifeSafetyCovSnapshots::capture_write_property(
@@ -283,13 +293,24 @@ impl Request<'_> {
                 &self.req.service_request,
             );
             let source = audit.write_source();
-            let result = bacnet_device_core::write::write_property(
-                &mut db,
-                &self.req.service_request,
-                Some(audit),
-                Some(&source),
-                self.command_origin,
-            );
+            // Scoped, so the recording isn't held across the awaits below.
+            let result = {
+                let mut recording;
+                let observer: &mut dyn write::WriteCommitObserver =
+                    if self.config.on_peer_write.is_some() {
+                        recording = Recording::new(audit, &mut peer_writes);
+                        &mut recording
+                    } else {
+                        audit
+                    };
+                bacnet_device_core::write::write_property(
+                    &mut db,
+                    &self.req.service_request,
+                    Some(observer),
+                    Some(&source),
+                    self.command_origin,
+                )
+            };
             staged.release(&mut db);
             // Post-write work follows a change. A NULL the property left as
             // it was (`bacnet_device_core::write::relinquish`) is acknowledged with none.
@@ -339,6 +360,7 @@ impl Request<'_> {
                 reevaluate_schedules(services, &mut db, written_slice, &[], settle).await;
             (result.map(|_| written), changes, plans, schedule_cov)
         };
+        self.report_peer_writes(peer_writes);
         staging_plans.extend(plans);
         let response = match result {
             Ok(Some(oid)) => {
@@ -380,6 +402,7 @@ impl Request<'_> {
         let targets = ahead.targets(self, db).await;
         let staged = durable_writes::stage(db, targets).await;
         let database = db;
+        let mut peer_writes = PeerWrites::default();
         let (outcome, exact_changes, plans, schedule_cov) = {
             let mut db = db.write().await;
             // Lock order: database, then a short table read. Each attempt is
@@ -398,7 +421,15 @@ impl Request<'_> {
             // only the rows it queued across the awaits below.
             let (outcome, changes, queued) = {
                 let source = audit.write_source();
-                let mut observer = capture.for_write(Some(audit));
+                let mut recording;
+                let inner: &mut dyn write::WriteCommitObserver =
+                    if self.config.on_peer_write.is_some() {
+                        recording = Recording::new(audit, &mut peer_writes);
+                        &mut recording
+                    } else {
+                        audit
+                    };
+                let mut observer = capture.for_write(Some(inner));
                 let outcome = write::write_property_multiple(
                     &mut db,
                     &self.req.service_request,
@@ -445,6 +476,7 @@ impl Request<'_> {
             );
             (outcome, changes, plans, schedule_cov)
         };
+        self.report_peer_writes(peer_writes);
         staging_plans.extend(plans);
         let response = match outcome {
             WpmOutcome::Success { .. } => self.simple_ack(),
