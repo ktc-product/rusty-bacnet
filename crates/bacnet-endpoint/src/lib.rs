@@ -5,6 +5,7 @@
 pub mod bip;
 pub mod identity;
 pub mod mstp;
+pub mod router;
 pub mod sc;
 pub mod session;
 mod source_audit;

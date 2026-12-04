@@ -84,6 +84,8 @@ mod seat;
 #[path = "session_server_seat.rs"]
 mod server_seat;
 pub use server_seat::read_only_server;
+#[path = "session_router.rs"]
+mod router;
 #[path = "source_reporter.rs"]
 pub(crate) mod source_reporter;
 #[path = "session_start.rs"]

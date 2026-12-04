@@ -352,7 +352,9 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         let router_reports =
             bacnet_network::router_learning::RouterReports::new(Some(control_drops));
         let layer_rx = network.start().await?;
-        let Some(apdu_rx) = ApduSource::new(layer_rx, self.local_deliveries.as_ref()) else {
+        let deliveries = self.local_deliveries.as_ref();
+        let Some(apdu_rx) = ApduSource::new(layer_rx, deliveries, network.local_network_number())
+        else {
             let _ = network.stop().await;
             return Err(Error::invalid_config(
                 "the router's deliveries were taken before the ingress started",

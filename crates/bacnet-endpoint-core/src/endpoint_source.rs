@@ -6,6 +6,8 @@ use std::task::{Context, Poll};
 
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_network::layer::{ApduReceiver, ReceivedApdu};
+use bacnet_network::network_number::LocalNetworkNumber;
+use bacnet_types::network_number::NetworkNumber;
 use tokio::sync::mpsc;
 
 use crate::endpoint_router::RouterDeliveries;
@@ -25,11 +27,20 @@ pub(super) enum ApduSource {
 impl ApduSource {
     /// The router's deliveries when there are any, else the layer's
     /// receiver. `None` when the deliveries hold no receiver: the port
-    /// didn't fill them at start, or someone took them.
-    pub(super) fn new(layer: ApduReceiver, deliveries: Option<&RouterDeliveries>) -> Option<Self> {
+    /// didn't fill them at start, or someone took them. With deliveries,
+    /// the home port's network becomes the layer's local `number`: the node
+    /// sends no What-Is-Network-Number over a router.
+    pub(super) fn new(
+        layer: ApduReceiver,
+        deliveries: Option<&RouterDeliveries>,
+        number: &LocalNetworkNumber,
+    ) -> Option<Self> {
         let Some(deliveries) = deliveries else {
             return Some(Self::Layer(layer));
         };
+        if let Some(home) = NetworkNumber::configured(deliveries.home_network()) {
+            number.publish(home);
+        }
         Some(Self::Router {
             apdus: deliveries.take()?,
             home: deliveries.home_network(),
