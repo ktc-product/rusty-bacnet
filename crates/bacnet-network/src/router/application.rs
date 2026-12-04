@@ -564,6 +564,14 @@ impl OriginateFailure {
             _ => None,
         }
     }
+
+    /// This refusal as the error a [`RouterApplicationPort`]'s send
+    /// returns, for another port that sends through
+    /// [`BACnetRouter::originate`]: [`Self::from_error`] reads it back.
+    #[must_use]
+    pub fn into_send_error(self) -> Error {
+        failure_error(self)
+    }
 }
 
 #[cfg(test)]
