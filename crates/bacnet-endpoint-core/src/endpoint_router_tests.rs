@@ -7,12 +7,15 @@ use std::time::Duration;
 use bacnet_encoding::npdu::{Npdu as OwnedNpdu, NpduAddress, encode_npdu};
 use bacnet_network::router::{OriginateError, OriginateFailure, RouterOptions, RouterPort};
 use bacnet_transport::port::{ReceivedNpdu, TransportPort};
-use bacnet_transport::test_transport::{SendLog, SentFrame, StartMode, TestTransport};
+use bacnet_transport::test_transport::{
+    SendLog, SentFrame, StartMode, TestTransport, TestTransportHandle,
+};
 use bacnet_types::MacAddr;
 use bacnet_types::error::{Error, Lifecycle};
 use bytes::{Bytes, BytesMut};
 
 use super::RouterSendPort;
+use crate::endpoint_ingress::EndpointIngress;
 
 const HOME: u16 = 1;
 const TRUNK: u16 = 2;
@@ -31,7 +34,8 @@ struct Fixture {
     port: RouterSendPort<TestTransport>,
     home: SendLog,
     trunk: SendLog,
-    trunk_inbound: bacnet_transport::test_transport::TestTransportHandle,
+    home_inbound: TestTransportHandle,
+    trunk_inbound: TestTransportHandle,
 }
 
 fn fixture() -> Fixture {
@@ -45,12 +49,14 @@ fn fixture() -> Fixture {
         .receive_capacity(480)
         .start(StartMode::Fresh(8))
         .build();
-    let (home_log, trunk_log, trunk_inbound) = (home.sent(), trunk.sent(), trunk.handle());
+    let (home_log, trunk_log) = (home.sent(), trunk.sent());
+    let (home_inbound, trunk_inbound) = (home.handle(), trunk.handle());
     let ports = vec![RouterPort::new(home, HOME), RouterPort::new(trunk, TRUNK)];
     Fixture {
         port: RouterSendPort::new(ports, RouterOptions::new()).unwrap(),
         home: home_log,
         trunk: trunk_log,
+        home_inbound,
         trunk_inbound,
     }
 }
@@ -297,26 +303,74 @@ async fn the_deliveries_hold_the_routers_receiver_once_started() {
     let mut apdus = deliveries.take().expect("filled at start");
     assert!(deliveries.take().is_none(), "taken once");
 
-    let station = MacAddr::from_slice(&[0x05]);
-    let inbound = fixture.trunk_inbound.inbound().expect("started");
-    let frame = Bytes::from(npdu(None, CONFIRMED, true));
-    inbound
-        .send(ReceivedNpdu::unverified(
-            frame,
-            station.clone(),
-            false,
-            Vec::new(),
-            None,
-        ))
-        .await
-        .unwrap();
+    receive_request(&fixture.trunk_inbound, STATION).await;
     let received = tokio::time::timeout(Duration::from_secs(5), apdus.recv())
         .await
         .expect("delivered")
         .expect("open");
-    assert_eq!(received.source_mac, station);
+    assert_eq!(received.source_mac, MacAddr::from_slice(STATION));
     assert_eq!(received.ingress_network, Some(TRUNK));
     assert_eq!(received.apdu.as_ref(), CONFIRMED);
+}
+
+const STATION: &[u8] = &[0x05];
+
+/// A confirmed request from `station`, arriving on the port behind `port`.
+async fn receive_request(port: &TestTransportHandle, station: &[u8]) {
+    let frame = Bytes::from(npdu(None, CONFIRMED, true));
+    let station = MacAddr::from_slice(station);
+    let received = ReceivedNpdu::unverified(frame, station, false, Vec::new(), None);
+    let inbound = port.inbound().expect("started");
+    inbound.send(received).await.unwrap();
+}
+
+/// An ingress over the port takes the router's deliveries: a request from
+/// the trunk names the trunk and station as its source; one from home
+/// names none.
+#[tokio::test(start_paused = true)]
+async fn an_ingress_over_the_port_takes_what_the_router_delivers() {
+    let fixture = fixture();
+    let deliveries = fixture.port.deliveries();
+    let mut ingress = EndpointIngress::new(fixture.port, 8).with_local_deliveries(deliveries);
+    let mut receivers = ingress.start().await.unwrap();
+    let mut next_request = async || {
+        tokio::time::timeout(Duration::from_secs(5), receivers.inbound_requests.recv())
+            .await
+            .expect("delivered")
+            .expect("open")
+    };
+
+    receive_request(&fixture.trunk_inbound, STATION).await;
+    let from_trunk = next_request().await;
+    assert_eq!(
+        from_trunk.source_network,
+        Some(NpduAddress {
+            network: TRUNK,
+            mac_address: MacAddr::from_slice(STATION),
+        })
+    );
+
+    receive_request(&fixture.home_inbound, STATION).await;
+    let from_home = next_request().await;
+    assert_eq!(from_home.source_network, None);
+    assert_eq!(from_home.ingress_network, Some(HOME));
+
+    ingress.stop().await.unwrap();
+}
+
+/// An ingress given deliveries its router never fills refuses to start,
+/// and stops the router it started.
+#[tokio::test(start_paused = true)]
+async fn an_ingress_refuses_to_start_without_the_routers_deliveries() {
+    let fixture = fixture();
+    let unstarted = self::fixture().port.deliveries();
+    let mut ingress = EndpointIngress::new(fixture.port, 8).with_local_deliveries(unstarted);
+    let refused = ingress.start().await.err().expect("refused");
+    assert!(matches!(refused, Error::InvalidConfig(_)), "{refused:?}");
+    assert!(
+        fixture.trunk_inbound.inbound().is_none(),
+        "the router stopped"
+    );
 }
 
 #[tokio::test(start_paused = true)]

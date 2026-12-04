@@ -789,11 +789,11 @@ impl ControlTee {
     }
 }
 
-/// The next APDU, as [`ApduReceiver::recv`](bacnet_network::layer::ApduReceiver::recv)
-/// gives it, sharing out the controls each poll of the layer queued. Cancel
-/// safe: a control taken from the layer is handed on in the same poll.
+/// The next APDU from `apdu_rx`, sharing out the controls each poll of the
+/// layer queued. Cancel safe: a control taken from the layer is handed on
+/// in the same poll.
 pub(super) async fn next_apdu(
-    apdu_rx: &mut bacnet_network::layer::ApduReceiver,
+    apdu_rx: &mut super::ApduSource,
     controls: &mut ControlTee,
 ) -> Option<ReceivedApdu> {
     std::future::poll_fn(|cx| {

@@ -42,7 +42,10 @@ use egress::{NetworkServiceCommand, NetworkServicePayload, send_network_service_
 
 #[path = "endpoint_routing.rs"]
 mod routing;
+#[path = "endpoint_source.rs"]
+mod source;
 use crate::coordinator::OutboundTransactionCoordinator;
+use source::ApduSource;
 
 #[cfg(test)]
 tokio::task_local! {
@@ -173,6 +176,8 @@ pub struct EndpointIngress<T: TransportPort> {
     coordinator: Option<Arc<OutboundTransactionCoordinator>>,
     /// See [`Self::observe_sources`].
     source_observer: Option<SourceObserver>,
+    /// See [`Self::with_local_deliveries`].
+    local_deliveries: Option<crate::endpoint_router::RouterDeliveries>,
     queue_capacity: usize,
     lifecycle: Lifecycle,
     cancel_tx: Option<oneshot::Sender<()>>,
@@ -190,6 +195,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             drops: Arc::default(),
             coordinator: None,
             source_observer: None,
+            local_deliveries: None,
             queue_capacity,
             lifecycle: Lifecycle::Ready,
             cancel_tx: None,
@@ -216,6 +222,20 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
     #[doc(hidden)]
     pub fn observe_sources(&mut self, observer: SourceObserver) {
         self.source_observer = Some(observer);
+    }
+
+    /// Take received APDUs from `deliveries` instead of the layer: for a
+    /// layer over a [`RouterSendPort`](crate::endpoint_router::RouterSendPort),
+    /// whose router delivers to its own application. A delivery from a port
+    /// other than the home port, with no SNET, gets that port's network as
+    /// SNET and the source MAC as SADR. Set before start.
+    #[doc(hidden)]
+    pub fn with_local_deliveries(
+        mut self,
+        deliveries: crate::endpoint_router::RouterDeliveries,
+    ) -> Self {
+        self.local_deliveries = Some(deliveries);
+        self
     }
 
     /// Whether the link calls `mac` a group address, as its transport's own
@@ -331,7 +351,13 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             network.enable_network_control_receiver_counting_drops()?;
         let router_reports =
             bacnet_network::router_learning::RouterReports::new(Some(control_drops));
-        let apdu_rx = network.start().await?;
+        let layer_rx = network.start().await?;
+        let Some(apdu_rx) = ApduSource::new(layer_rx, self.local_deliveries.as_ref()) else {
+            let _ = network.stop().await;
+            return Err(Error::invalid_config(
+                "the router's deliveries were taken before the ingress started",
+            ));
+        };
         let (numbers, controls) = if network
             .transport()
             .supports_local_nonrouter_number_controls()
@@ -616,7 +642,7 @@ impl<T: TransportPort> Drop for EndpointIngress<T> {
 
 async fn session_task<T: TransportPort + 'static>(
     network: Arc<NetworkLayer<T>>,
-    (mut apdu_rx, mut controls): (bacnet_network::layer::ApduReceiver, ControlTee),
+    (mut apdu_rx, mut controls): (ApduSource, ControlTee),
     queues: IngressQueues,
     mut egress_rx: mpsc::Receiver<NetworkServiceCommand>,
     mut cancel_rx: oneshot::Receiver<()>,
@@ -734,7 +760,7 @@ enum PendingEvent {
 async fn drive_network_service<T: TransportPort + 'static>(
     network: &NetworkLayer<T>,
     command: NetworkServiceCommand,
-    (apdu_rx, controls): (&mut bacnet_network::layer::ApduReceiver, &mut ControlTee),
+    (apdu_rx, controls): (&mut ApduSource, &mut ControlTee),
     queues: &IngressQueues,
     cancel_rx: &mut oneshot::Receiver<()>,
     prefer_ingress: &mut bool,
