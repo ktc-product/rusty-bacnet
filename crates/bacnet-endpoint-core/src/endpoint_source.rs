@@ -19,7 +19,7 @@ pub(super) enum ApduSource {
     /// The router delivers; the layer's own receiver is kept, never fed.
     Router {
         apdus: mpsc::Receiver<ReceivedApdu>,
-        home: u16,
+        deliveries: RouterDeliveries,
         _layer: ApduReceiver,
     },
 }
@@ -43,7 +43,7 @@ impl ApduSource {
         }
         Some(Self::Router {
             apdus: deliveries.take()?,
-            home: deliveries.home_network(),
+            deliveries: deliveries.clone(),
             _layer: layer,
         })
     }
@@ -53,24 +53,35 @@ impl ApduSource {
     pub(super) fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<ReceivedApdu>> {
         match self {
             Self::Layer(receiver) => receiver.poll_recv(cx),
-            Self::Router { apdus, home, .. } => apdus
+            Self::Router {
+                apdus, deliveries, ..
+            } => apdus
                 .poll_recv(cx)
-                .map(|received| received.map(|received| set_source_network(received, *home))),
+                .map(|received| received.map(|received| set_source_network(received, deliveries))),
         }
     }
 }
 
 /// A delivery from a port other than the home port, with no SNET, gets
 /// that port's network as SNET and the source MAC as SADR, so the same
-/// station on two ports is two peers.
-fn set_source_network(mut received: ReceivedApdu, home: u16) -> ReceivedApdu {
-    if let (None, Some(network)) = (&received.source_network, received.ingress_network)
-        && network != home
-    {
-        received.source_network = Some(NpduAddress {
-            network,
-            mac_address: received.source_mac.clone(),
-        });
+/// station on two ports is two peers. One with an SNET came through a
+/// router on that port, which `deliveries` notes, so that answers to it go
+/// back out there.
+fn set_source_network(mut received: ReceivedApdu, deliveries: &RouterDeliveries) -> ReceivedApdu {
+    let Some(arrival) = received.ingress_network else {
+        return received;
+    };
+    if arrival == deliveries.home_network() {
+        return received;
+    }
+    match &received.source_network {
+        Some(source) => deliveries.heard_behind(source.network, arrival, &received.source_mac),
+        None => {
+            received.source_network = Some(NpduAddress {
+                network: arrival,
+                mac_address: received.source_mac.clone(),
+            });
+        }
     }
     received
 }

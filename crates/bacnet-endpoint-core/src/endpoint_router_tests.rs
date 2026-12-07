@@ -165,6 +165,30 @@ async fn a_routed_unicast_beyond_the_router_goes_through_the_named_router() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_routed_unicast_beyond_a_trunk_router_goes_out_on_that_trunk() {
+    let fixture = started().await;
+    let (station, trunk_router) = ([0x07], [0x0B]);
+    fixture
+        .port
+        .deliveries()
+        .heard_behind(9, TRUNK, &trunk_router);
+    let sent = npdu(Some((9, &station)), WHO_IS, false);
+    fixture
+        .port
+        .send_unicast(&sent, &trunk_router)
+        .await
+        .unwrap();
+
+    let frame = next_apdu_frame(&fixture.trunk).await;
+    assert!(!frame.broadcast);
+    assert_eq!(frame.mac.as_slice(), trunk_router);
+    let destination = frame.decode_npdu().destination.expect("routed on");
+    assert_eq!(destination.network, 9);
+    assert_eq!(destination.mac_address.as_slice(), station);
+    assert!(no_apdu_frame(&fixture.home).await);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_routed_send_by_broadcast_to_a_trunk_goes_to_the_station_there() {
     let fixture = started().await;
     let station = [0x05];

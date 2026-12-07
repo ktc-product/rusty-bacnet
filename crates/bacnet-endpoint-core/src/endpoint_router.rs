@@ -3,6 +3,7 @@
 //! router delivers to its application waits in a [`RouterDeliveries`] for
 //! the endpoint's ingress.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,12 +28,41 @@ use tokio::sync::mpsc;
 pub struct RouterDeliveries {
     home: u16,
     apdus: Arc<Mutex<Option<mpsc::Receiver<ReceivedApdu>>>>,
+    /// Per remote network a delivery came from through a router on another
+    /// port than home: that port's network and the router's MAC.
+    behind: Arc<Mutex<HashMap<u16, (u16, MacAddr)>>>,
 }
 
 impl RouterDeliveries {
+    /// An empty slot for a router whose first port is on `home`.
+    pub(crate) fn new(home: u16) -> Self {
+        Self {
+            home,
+            apdus: Arc::default(),
+            behind: Arc::default(),
+        }
+    }
+
     /// The first port's network: the endpoint's own link.
     pub fn home_network(&self) -> u16 {
         self.home
+    }
+
+    /// Note that `network` was heard through the router at `router` on the
+    /// port to `arrival`.
+    pub(crate) fn heard_behind(&self, network: u16, arrival: u16, router: &[u8]) {
+        self.behind
+            .locked()
+            .insert(network, (arrival, MacAddr::from_slice(router)));
+    }
+
+    /// The network of the port `network` was last heard on through the
+    /// router at `router`.
+    pub(crate) fn arrival_behind(&self, network: u16, router: &[u8]) -> Option<u16> {
+        match self.behind.locked().get(&network) {
+            Some((arrival, heard)) if heard.as_slice() == router => Some(*arrival),
+            _ => None,
+        }
     }
 
     /// The router's local APDU receiver: `None` before the port starts,
@@ -57,8 +87,9 @@ struct RouterSetup<T: TransportPort> {
 /// - no DNET, to a MAC: to that MAC on the home port's network;
 /// - a DNET and DADR, to a MAC: to a network the router is on, by its
 ///   table, which delivers to the DADR there; to any other, through the
-///   router at that MAC on the home port ([`Path::Via`]), with no table
-///   lookup. With an empty MAC, by the table;
+///   router at that MAC ([`Path::Via`]), with no table lookup: on the port
+///   a delivery from that network last came through that router, else on
+///   the home port. With an empty MAC, by the table;
 /// - a broadcast with no DNET: a local broadcast on every port;
 /// - a broadcast with a DNET, a DADR or none: by the table.
 ///
@@ -116,10 +147,7 @@ impl<T: TransportPort + 'static> RouterSendPort<T> {
             })
             .unwrap_or_default();
         Ok(Self {
-            deliveries: RouterDeliveries {
-                home: home.network_number,
-                apdus: Arc::default(),
-            },
+            deliveries: RouterDeliveries::new(home.network_number),
             networks: ports.iter().map(|port| port.network_number).collect(),
             data_links: transports().filter_map(TransportPort::data_link).collect(),
             local_mac: MacAddr::from_slice(home.transport.local_mac()),
@@ -178,7 +206,7 @@ impl<T: TransportPort> RouterSendPort<T> {
                     Path::Table
                 } else {
                     Path::Via {
-                        port: PortId(0),
+                        port: self.port_behind(destination.network, next_hop),
                         router: next_hop,
                     }
                 };
@@ -192,6 +220,16 @@ impl<T: TransportPort> RouterSendPort<T> {
                 .fold(Ok(()), Result::and),
         }
         .map_err(OriginateFailure::into_send_error)
+    }
+
+    /// The port to reach `network` through the router at `router` on.
+    fn port_behind(&self, network: u16, router: &[u8]) -> PortId {
+        let index = self
+            .deliveries
+            .arrival_behind(network, router)
+            .and_then(|arrival| self.networks.iter().position(|&port| port == arrival))
+            .unwrap_or(0);
+        PortId(index as u8)
     }
 }
 
