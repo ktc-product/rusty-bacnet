@@ -218,6 +218,29 @@ impl NetworkPortObject {
         self.network_number_writable = true;
     }
 
+    /// Gives a B/IP or B/IPv6 port whose link the application runs itself the mode that link
+    /// runs in, so the port serves that mode's rows, read through `mode`'s view. Rows the view
+    /// can change take writes, pending until ACTIVATE_CHANGES or WARMSTART, when the database's
+    /// `activate_network_port_changes` hands them to the view: the application must call it on
+    /// that ReinitializeDevice. Drops values pending for the previous mode.
+    ///
+    /// Refused for a port of another network type, a port a registered owner holds (its owner
+    /// publishes the mode), and a BBMD without its tables.
+    pub fn set_bip_mode(&mut self, mode: bacnet_types::bip_port::BipPortMode) -> Result<(), Error> {
+        if self.ip.is_none() {
+            return Err(Error::unsupported("not B/IP"));
+        }
+        if self.is_bound() {
+            return Err(Error::invalid_argument(
+                "a registered Network Port's owner publishes its mode",
+            ));
+        }
+        self.mode = bip_mode::LiveMode::from_port(mode)?;
+        self.pending.clear_mode();
+        self.activation = true;
+        Ok(())
+    }
+
     /// Set the optional descriptive label without altering port configuration.
     pub fn set_description(&mut self, desc: impl Into<String>) {
         self.description = desc.into();
@@ -361,6 +384,8 @@ impl crate::traits::ReliabilityEval for NetworkPortObject {
 mod bip6_tests;
 #[cfg(test)]
 mod foreign_pending_tests;
+#[cfg(test)]
+mod hand_built_mode_tests;
 #[cfg(test)]
 mod mode_tests;
 #[cfg(test)]
