@@ -85,7 +85,7 @@ fn temporaries(dir: &TempDir) -> Vec<PathBuf> {
         .collect()
 }
 
-fn bdt_changes(table: Vec<BACnetBDTEntry>) -> BbmdChanges {
+pub(super) fn bdt_changes(table: Vec<BACnetBDTEntry>) -> BbmdChanges {
     let mut changes = BbmdChanges::default();
     changes.broadcast_distribution_table = Some(table);
     changes

@@ -35,12 +35,14 @@ use std::path::Path;
 
 use tracing::{debug, warn};
 
-use crate::bbmd::{self, BbmdState, BdtEntry, ForeignDevicePolicy, NatTraversal, PersistedNat};
+use crate::bbmd::{
+    self, BbmdState, BdtEntry, BdtRow, ForeignDevicePolicy, NatTraversal, PersistedNat,
+};
 use bacnet_types::error::{Error, Refusal};
 
 /// Pre-start configuration for BBMD mode.
 pub(super) struct BbmdConfig {
-    pub(super) initial_bdt: Vec<BdtEntry>,
+    pub(super) initial_bdt: Vec<BdtRow>,
     pub(super) management_acl: Vec<[u8; 4]>,
     pub(super) foreign_device_policy: Option<ForeignDevicePolicy>,
     pub(super) alone_on_subnet: bool,
@@ -342,10 +344,17 @@ pub(super) fn initial_bbmd_state(
         Some(state) => state,
         None => {
             let config_error = |e: Error| e.with_context("BDT configuration error");
-            let rows = bbmd::canonical_bdt(config.initial_bdt.clone()).map_err(config_error)?;
-            let ip = ctx.own_ip(&rows, BdtSource::Configured, config.nat.is_some())?;
+            bbmd::check_named_rows(&config.initial_bdt, config.nat.is_some())
+                .map_err(config_error)?;
+            let addressed = bbmd::address_rows(&config.initial_bdt)
+                .map(BdtEntry::from)
+                .collect();
+            let addressed = bbmd::canonical_bdt(addressed).map_err(config_error)?;
+            let ip = ctx.own_ip(&addressed, BdtSource::Configured, config.nat.is_some())?;
             let mut state = new_state(config, group, ip, ctx.port)?;
-            state.set_bdt(rows).map_err(config_error)?;
+            state
+                .set_rows(config.initial_bdt.clone())
+                .map_err(config_error)?;
             state
         }
     };

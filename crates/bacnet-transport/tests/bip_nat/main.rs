@@ -54,7 +54,7 @@ async fn bbmd(
 ) -> (BipTransport, mpsc::Receiver<ReceivedNpdu>, SocketAddrV4) {
     let mut transport = loopback(0);
     transport.set_mode(BipMode::Bbmd(BbmdOptions {
-        bdt: bdt.iter().copied().map(two_hop).collect(),
+        bdt: bdt.iter().copied().map(|row| two_hop(row).into()).collect(),
         // Every device here registers from 127.0.0.1, and the fast one
         // several times a second.
         foreign_device_policy: Some(ForeignDevicePolicy {
@@ -247,7 +247,7 @@ async fn a_bdt_without_the_global_address_fails_start() {
     let peer = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 2), 47809);
     let mut transport = loopback(0);
     transport.set_mode(BipMode::Bbmd(BbmdOptions {
-        bdt: vec![two_hop(peer)],
+        bdt: vec![two_hop(peer).into()],
         nat: Some(NatTraversal::new(global)),
         ..BbmdOptions::default()
     }));
@@ -256,7 +256,7 @@ async fn a_bdt_without_the_global_address_fails_start() {
     let mut one_hop = two_hop(peer);
     one_hop.broadcast_mask = [255, 255, 255, 0];
     transport.set_mode(BipMode::Bbmd(BbmdOptions {
-        bdt: vec![two_hop(global), one_hop],
+        bdt: vec![two_hop(global).into(), one_hop.into()],
         nat: Some(NatTraversal::new(global)),
         ..BbmdOptions::default()
     }));

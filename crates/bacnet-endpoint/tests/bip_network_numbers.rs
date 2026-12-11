@@ -232,11 +232,14 @@ async fn endpoint_number_bbmd_server_wire_admission() {
             .share_wildcard_port(true)
             .role(SessionRole::ServerOnly)
             .mode(BipMode::Bbmd(BbmdOptions {
-                bdt: vec![BdtEntry {
-                    ip: Ipv4Addr::LOCALHOST.octets(),
-                    port: address(&bdt).port(),
-                    broadcast_mask: [255; 4],
-                }],
+                bdt: vec![
+                    BdtEntry {
+                        ip: Ipv4Addr::LOCALHOST.octets(),
+                        port: address(&bdt).port(),
+                        broadcast_mask: [255; 4],
+                    }
+                    .into(),
+                ],
                 foreign_device_policy: Some(ForeignDevicePolicy::default()),
                 ..BbmdOptions::default()
             }));

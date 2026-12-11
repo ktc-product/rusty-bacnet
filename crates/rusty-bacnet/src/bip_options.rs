@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bacnet_transport::bbmd::{BdtEntry, ForeignDevicePolicy, NatTraversal, PrivateRange};
+use bacnet_transport::bbmd::{BdtEntry, BdtRow, ForeignDevicePolicy, NatTraversal, PrivateRange};
 use bacnet_transport::bip::{
     BbmdOptions, BipMode, BipMulticast, DEFAULT_BACNET_PORT, ForeignBbmd, ForeignDeviceConfig,
 };
@@ -274,7 +274,7 @@ impl PyBbmd {
         }
         Ok(Self {
             options: BbmdOptions {
-                bdt,
+                bdt: bdt.into_iter().map(BdtRow::from).collect(),
                 foreign_device_policy: accept_foreign_devices.then(ForeignDevicePolicy::default),
                 management_acl,
                 bdt_persist_path,
@@ -288,7 +288,16 @@ impl PyBbmd {
     /// The BDT rows given, as `("ip:port", "mask")`.
     #[getter]
     fn bdt(&self) -> Vec<(String, String)> {
-        self.options.bdt.iter().map(bdt_row).collect()
+        self.options
+            .bdt
+            .iter()
+            .map(|row| {
+                (
+                    row.bbmd.to_string(),
+                    Ipv4Addr::from(row.broadcast_mask).to_string(),
+                )
+            })
+            .collect()
     }
 
     /// Whether foreign devices may register.

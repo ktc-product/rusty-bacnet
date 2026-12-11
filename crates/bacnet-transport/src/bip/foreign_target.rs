@@ -379,9 +379,15 @@ impl BipTransport {
     /// first success, the BBMD it registered with before the name), and is
     /// logged and counted in the snapshot's `bbmd_lookups`,
     /// `bbmd_lookup_failures` and `last_bbmd_lookup_failure`.
+    ///
+    /// A BBMD looks the host names of its BDT up with it too
+    /// ([`enable_bbmd_rows`](Self::enable_bbmd_rows)).
     pub fn set_bbmd_resolver(&mut self, resolver: Arc<dyn BbmdResolver>) {
         if let Some(target) = &self.foreign_device {
             target.set_resolver(Arc::clone(&resolver));
+        }
+        if let Some(names) = &self.bdt_names {
+            names.set_resolver(Arc::clone(&resolver));
         }
         self.bbmd_resolver = resolver;
     }

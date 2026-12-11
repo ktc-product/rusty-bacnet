@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use crate::bbmd::{self, BbmdState, BdtEntry};
+use crate::bbmd::{self, BbmdState, BdtEntry, BdtRow};
 pub use crate::bbmd::{FdtCounters, ForeignDevicePolicy};
 #[cfg(test)]
 use crate::bvll::BvllMessage;
@@ -146,6 +146,8 @@ pub struct BipTransport {
     bbmd_config: Option<BbmdConfig>,
     /// BBMD state (when acting as a BBMD, created in `start()`).
     bbmd: Option<Arc<std::sync::Mutex<BbmdState>>>,
+    /// The lookups of the BBMD's BDT host names, made with `bbmd`.
+    bdt_names: Option<Arc<bbmd::BdtNames>>,
     /// Foreign device registration (when registered as a foreign device),
     /// shared with the Network Port object that can change it.
     foreign_device: Option<Arc<foreign_target::ForeignTarget>>,
@@ -232,6 +234,7 @@ impl BipTransport {
             stop_gate: StopGate::default(),
             bbmd_config: None,
             bbmd: None,
+            bdt_names: None,
             foreign_device: None,
             bbmd_resolver: Arc::new(crate::bbmd_lookup::SystemResolver),
             node: None,
@@ -275,13 +278,7 @@ impl BipTransport {
     /// [`register_as_foreign_device`](Self::register_as_foreign_device) was
     /// called too, even after an earlier start as a BBMD.
     pub fn enable_bbmd(&mut self, bdt: Vec<BdtEntry>) {
-        self.bbmd_config = Some(BbmdConfig {
-            initial_bdt: bdt,
-            management_acl: Vec::new(),
-            foreign_device_policy: None,
-            alone_on_subnet: false,
-            nat: None,
-        });
+        self.enable_bbmd_rows(bdt.into_iter().map(BdtRow::from).collect());
     }
 
     /// Set foreign device registration policy on this BBMD.
@@ -487,13 +484,19 @@ impl TransportPort for BipTransport {
             // Staged configuration replaces any earlier state at the next
             // start, so only started, current state is lent.
             (None, true) => BipPortMode::Bbmd {
-                tables: self.bbmd.as_ref().filter(|_| !staged_bbmd).map(|state| {
-                    Arc::new(bbmd::LiveTables {
-                        state: Arc::clone(state),
-                        file: self.bdt_file.clone(),
-                        group: self.supports_multicast().then(|| self.group_change()),
-                    }) as Arc<dyn BbmdTables>
-                }),
+                tables: self
+                    .bbmd
+                    .as_ref()
+                    .zip(self.bdt_names.as_ref())
+                    .filter(|_| !staged_bbmd)
+                    .map(|(state, names)| {
+                        Arc::new(bbmd::LiveTables {
+                            state: Arc::clone(state),
+                            file: self.bdt_file.clone(),
+                            group: self.supports_multicast().then(|| self.group_change()),
+                            names: Arc::clone(names),
+                        }) as Arc<dyn BbmdTables>
+                    }),
             },
             (None, false) => BipPortMode::Normal,
         };
@@ -598,7 +601,13 @@ impl TransportPort for BipTransport {
             let ip = state.local_address().ip().octets();
             state.set_subnet_mask(subnet_mask_of(Ipv4Addr::from(ip)).await);
             self.bbmd_config = None;
-            self.bbmd = Some(Arc::new(std::sync::Mutex::new(state)));
+            let state = Arc::new(std::sync::Mutex::new(state));
+            self.bdt_names = Some(bbmd::BdtNames::new(
+                &state,
+                self.bdt_file.clone(),
+                Arc::clone(&self.bbmd_resolver),
+            ));
+            self.bbmd = Some(state);
             self.multicast.set_bbmd_serves_group(multicast.is_some());
             Some(ip)
         } else if let Some(bbmd) = self.bbmd.as_ref().filter(|_| wildcard_bind) {
@@ -750,6 +759,11 @@ impl TransportPort for BipTransport {
 
         if let Some(bbmd) = self.bbmd.clone() {
             self.tasks.push(Self::spawn_bbmd_fdt_purge_task(bbmd));
+        }
+        // Listing the names takes the BBMD lock, which a start never waits
+        // on. The task ends once the first lookup is started.
+        if let Some(names) = self.bdt_names.clone() {
+            tokio::spawn(async move { names.look_up_all(false) });
         }
 
         // Wakes the sends a full socket left waiting, until the stop joins
@@ -942,6 +956,8 @@ mod wildcard_ingress_tests;
 
 #[cfg(test)]
 mod bdt_activation_persist_tests;
+#[cfg(test)]
+mod bdt_names_tests;
 #[cfg(test)]
 mod client_management_tests;
 #[cfg(test)]

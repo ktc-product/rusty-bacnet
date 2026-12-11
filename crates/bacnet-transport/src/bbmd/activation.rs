@@ -25,29 +25,44 @@ use bacnet_types::constructed::{BACnetBDTEntry, BACnetHostAddress, BACnetHostNPo
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
-use super::BbmdState;
+use super::names::{address_rows, distinct, mask_fits};
 use super::nat::check_global;
+use super::{BbmdState, BdtRow};
+use crate::bbmd_lookup::is_bbmd_host_name;
+use crate::bip::ForeignBbmd;
 
 /// The WriteProperty refusal of a value the BBMD can't take.
 fn out_of_range() -> Error {
     Error::protocol(ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE)
 }
 
-/// A written BDT as the rows the core takes. A row must name an IPv4 host
-/// and carry a mask: no host is never a table entry (Clause 12.56.34), and
-/// this BBMD resolves no host names.
-fn rows(table: &[BACnetBDTEntry]) -> Result<Vec<codec::BdtEntry>, Error> {
+/// A written BDT as rows. A row must name an IPv4 host or a host name, and
+/// carry a mask: no host is never a table entry (Clause 12.56.34). A host
+/// name needs a nonzero port and a contiguous mask of /8 or longer; the
+/// address it resolves to is checked against the rest of the row policy
+/// once it resolves.
+fn rows(table: &[BACnetBDTEntry]) -> Result<Vec<BdtRow>, Error> {
     table
         .iter()
-        .map(
-            |entry| match (&entry.bbmd_address.host, entry.broadcast_mask) {
-                (BACnetHostAddress::Ip(IpAddr::V4(ip)), Some(mask)) => Ok(codec::BdtEntry::new(
-                    SocketAddrV4::new(*ip, entry.bbmd_address.port),
-                    mask.into(),
-                )),
-                _ => Err(out_of_range()),
-            },
-        )
+        .map(|entry| {
+            let port = entry.bbmd_address.port;
+            let (bbmd, broadcast_mask) = match (&entry.bbmd_address.host, entry.broadcast_mask) {
+                (BACnetHostAddress::Ip(IpAddr::V4(ip)), Some(mask)) => {
+                    (ForeignBbmd::Address(SocketAddrV4::new(*ip, port)), mask)
+                }
+                (BACnetHostAddress::Name(host), Some(mask))
+                    if port != 0 && is_bbmd_host_name(host) && mask_fits(mask) =>
+                {
+                    let host = host.clone();
+                    (ForeignBbmd::Name { host, port }, mask)
+                }
+                _ => return Err(out_of_range()),
+            };
+            Ok(BdtRow {
+                bbmd,
+                broadcast_mask,
+            })
+        })
         .collect()
 }
 
@@ -71,7 +86,7 @@ fn global_of(address: &BACnetHostNPort) -> Result<Option<SocketAddrV4>, Error> {
 struct Candidate {
     enabled: bool,
     global: Option<SocketAddrV4>,
-    rows: Vec<codec::BdtEntry>,
+    rows: Vec<BdtRow>,
 }
 
 /// What an activation replaced, for [`BbmdState::restore`].
@@ -80,7 +95,7 @@ pub(crate) struct Undo {
     serves: bool,
     enabled: bool,
     global: Option<SocketAddrV4>,
-    rows: Vec<codec::BdtEntry>,
+    rows: Vec<BdtRow>,
     accept: bool,
 }
 
@@ -99,11 +114,13 @@ impl BbmdState {
     /// as an IPv4 unicast host and port.
     pub(crate) fn check_value(&self, changes: &BbmdChanges) -> Result<(), Error> {
         if let Some(table) = &changes.broadcast_distribution_table {
-            let rows = rows(table)?;
-            let mut out = rows.clone();
-            let distinct = core_bbmd::canonicalize(BdtEntries::from_entries(&rows), &mut out)
+            let rows = distinct(rows(table)?);
+            let addressed: Vec<codec::BdtEntry> = address_rows(&rows).collect();
+            let mut out = addressed.clone();
+            let distinct = core_bbmd::canonicalize(BdtEntries::from_entries(&addressed), &mut out)
                 .map_err(|_| out_of_range())?;
-            if distinct > Self::MAX_BDT_ENTRIES {
+            let named = rows.len() - addressed.len();
+            if distinct + named > Self::MAX_BDT_ENTRIES {
                 return Err(out_of_range());
             }
         }
@@ -126,7 +143,7 @@ impl BbmdState {
         }
         let rows = match &changes.broadcast_distribution_table {
             Some(table) => rows(table)?,
-            None => self.tables.bdt.configured_rows().to_vec(),
+            None => self.rows.clone(),
         };
         let global = match &changes.global_address {
             Some(address) => global_of(address)?,
@@ -161,6 +178,16 @@ impl BbmdState {
             .nat
             .core(candidate.enabled, candidate.global)
             .map_err(|_| out_of_range())?;
+        // Behind a NAT router every row is two-hop, a named one too.
+        if candidate.enabled
+            && candidate
+                .rows
+                .iter()
+                .any(|row| row.broadcast_mask != [0xFF; 4])
+        {
+            return Err(out_of_range());
+        }
+        let core = self.core_rows(&candidate.rows);
         let mut probe = self.tables.clone();
         // Leaving the group lifts its rule before the rows go in; joining
         // one checks the rows against it once they are in.
@@ -171,7 +198,7 @@ impl BbmdState {
                 .map_err(|_| out_of_range())?;
         }
         probe
-            .set_nat_and_bdt(nat, self.local, BdtEntries::from_entries(&candidate.rows))
+            .set_nat_and_bdt(nat, self.local, BdtEntries::from_entries(&core))
             .map_err(|_| out_of_range())?;
         if serves == Some(true) {
             probe
@@ -216,15 +243,14 @@ impl BbmdState {
             serves: self.serves_group(),
             enabled: self.nat.enabled,
             global: self.nat.global,
-            rows: self.tables.bdt.configured_rows().to_vec(),
+            rows: self.rows.clone(),
             accept: self.accepts_foreign_device_registrations(),
         };
         if let Some(candidate) = self.candidate(changes, serves.is_some())? {
             if serves == Some(false) {
                 self.set_serves_group(false)?;
             }
-            let applied =
-                self.apply_nat_and_bdt(candidate.enabled, candidate.global, &candidate.rows);
+            let applied = self.apply_rows(candidate.enabled, candidate.global, candidate.rows);
             let joined = match (applied, serves) {
                 (Ok(()), Some(true)) => self.set_serves_group(true),
                 (applied, _) => applied,
@@ -246,7 +272,7 @@ impl BbmdState {
     pub(crate) fn restore(&mut self, undo: Undo) {
         let restored = self
             .set_serves_group(false)
-            .and_then(|()| self.apply_nat_and_bdt(undo.enabled, undo.global, &undo.rows))
+            .and_then(|()| self.apply_rows(undo.enabled, undo.global, undo.rows))
             .and_then(|()| self.set_serves_group(undo.serves));
         if let Err(error) = restored {
             tracing::warn!(%error, "Could not restore the BBMD tables after a refused activation");

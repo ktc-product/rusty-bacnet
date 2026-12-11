@@ -15,8 +15,8 @@ use bacnet_types::constructed::{
 use bacnet_types::error::Error;
 use bacnet_types::sync::MutexExt;
 
-use super::BbmdState;
 use super::persist::BdtFile;
+use super::{BbmdState, BdtNames};
 
 /// Lock shared BBMD state. Every holder keeps the guard for a short,
 /// synchronous critical section and never across an await. A panic inside
@@ -27,21 +27,6 @@ pub(crate) fn lock(state: &Mutex<BbmdState>) -> MutexGuard<'_, BbmdState> {
 }
 
 impl BbmdState {
-    /// The BDT, this BBMD's own row included, as
-    /// BBMD_Broadcast_Distribution_Table entries: each peer as an IPv4 host
-    /// and port, with its broadcast distribution mask.
-    pub fn bdt_entries(&self) -> Vec<BACnetBDTEntry> {
-        self.tables
-            .bdt
-            .rows()
-            .iter()
-            .map(|row| BACnetBDTEntry {
-                bbmd_address: BACnetHostNPort::from_socket_addr(SocketAddr::V4(row.address)),
-                broadcast_mask: Some(row.mask.octets()),
-            })
-            .collect()
-    }
-
     /// [`Self::global_address`] as BACnet_IP_Global_Address: the `None`
     /// host with port 0 when none is configured (Clause 12.56.33).
     pub fn global_address_value(&self) -> BACnetHostNPort {
@@ -109,9 +94,18 @@ pub(crate) struct LiveTables {
     pub(crate) state: Arc<Mutex<BbmdState>>,
     pub(crate) file: Option<Arc<BdtFile>>,
     pub(crate) group: Option<Arc<dyn GroupChange>>,
+    /// The lookups of the BDT's host names, run again after an activated BDT.
+    pub(crate) names: Arc<BdtNames>,
 }
 
 impl LiveTables {
+    /// Look the host names of an activated BDT up, once no BBMD lock is held.
+    fn look_up_names(&self, changes: &BbmdChanges) {
+        if changes.broadcast_distribution_table.is_some() {
+            self.names.look_up_all(true);
+        }
+    }
+
     /// The group view, for a written group; refused without one.
     fn group(&self) -> Result<&Arc<dyn GroupChange>, Error> {
         self.group.as_ref().ok_or(Error::protocol(
@@ -142,6 +136,7 @@ impl LiveTables {
         if let (Some(file), Some((generation, rows, nat))) = (&self.file, saved.into_inner()) {
             file.save_later(generation, rows, nat);
         }
+        self.look_up_names(changes);
         Ok(())
     }
 
@@ -229,7 +224,9 @@ impl BbmdTables for LiveTables {
                 || changes.global_address.is_some()
         });
         let Some(file) = file else {
-            return lock(&self.state).activate(changes);
+            lock(&self.state).activate(changes)?;
+            self.look_up_names(changes);
+            return Ok(());
         };
         let nat_changed = changes.nat_traversal.is_some() || changes.global_address.is_some();
         let (generation, rows, nat) = {
@@ -242,6 +239,7 @@ impl BbmdTables for LiveTables {
             )
         };
         file.save_later(generation, rows, nat);
+        self.look_up_names(changes);
         Ok(())
     }
 

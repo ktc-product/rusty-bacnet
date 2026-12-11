@@ -41,7 +41,7 @@ fn bbmd_mode_maps_every_option_onto_its_setter() {
     };
     let mut transport = transport();
     transport.set_mode(BipMode::Bbmd(BbmdOptions {
-        bdt: vec![row.clone()],
+        bdt: vec![row.clone().into()],
         foreign_device_policy: Some(policy.clone()),
         management_acl: vec![[10, 0, 0, 9]],
         bdt_persist_path: Some(PathBuf::from("bdt.bin")),
@@ -58,7 +58,7 @@ fn bbmd_mode_maps_every_option_onto_its_setter() {
         config.nat.as_ref().map(|nat| nat.global_address),
         Some(SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 1), 47809))
     );
-    assert_eq!(config.initial_bdt, [row]);
+    assert_eq!(config.initial_bdt, [row.into()]);
     assert_eq!(config.foreign_device_policy, Some(policy));
     assert_eq!(config.management_acl, [[10, 0, 0, 9]]);
     assert_eq!(

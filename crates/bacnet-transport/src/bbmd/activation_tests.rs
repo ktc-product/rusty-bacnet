@@ -4,6 +4,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use bacnet_types::bip_port::BbmdChanges;
 use bacnet_types::constructed::{BACnetBDTEntry, BACnetHostAddress, BACnetHostNPort};
+use bacnet_types::enums::{ErrorClass, ErrorCode};
+use bacnet_types::error::RemoteError;
 
 use super::*;
 
@@ -18,19 +20,22 @@ fn ipv4(ip: [u8; 4]) -> BACnetHostAddress {
     BACnetHostAddress::Ip(IpAddr::V4(Ipv4Addr::from(ip)))
 }
 
-/// No host (Clause 12.56.34), a host name, an IPv6 host, a missing mask
-/// and rows the BDT policy refuses are all refused, changing nothing.
+/// No host (Clause 12.56.34), a host name a lookup can't take, a named row
+/// on port 0 or with a mask wider than /8, an IPv6 host, a missing mask and
+/// rows the BDT policy refuses are all refused, changing nothing.
 #[test]
 fn a_bdt_the_bbmd_cannot_take_is_refused() {
     let mut state = BbmdState::new([192, 168, 1, 1], 0xBAC0);
     let before = state.bdt();
     let ipv6 = BACnetHostAddress::Ip(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    let name = |host: &str| BACnetHostAddress::Name(host.into());
+    let mut on_port_0 = entry(name("bbmd.example"), Some([0xFF; 4]));
+    on_port_0.bbmd_address.port = 0;
     for table in [
         vec![entry(BACnetHostAddress::None, Some([0xFF; 4]))],
-        vec![entry(
-            BACnetHostAddress::Name("bbmd.example".into()),
-            Some([0xFF; 4]),
-        )],
+        vec![entry(name("bb md"), Some([0xFF; 4]))],
+        vec![on_port_0],
+        vec![entry(name("bbmd.example"), Some([254, 0, 0, 0]))],
         vec![entry(ipv6, Some([0xFF; 4]))],
         vec![entry(ipv4([10, 0, 0, 2]), None)],
         vec![entry(ipv4([224, 0, 0, 1]), Some([0xFF; 4]))],
@@ -47,6 +52,34 @@ fn a_bdt_the_bbmd_cannot_take_is_refused() {
         assert_eq!(state.bdt(), before);
         assert!(!state.accepts_foreign_device_registrations(), "all or none");
     }
+}
+
+/// The BBMD keeps one copy of a row written twice, so the row-limit check
+/// counts it once: 127 address rows and one name written twice fit the
+/// 128-row cap, and a second, different name doesn't.
+#[test]
+fn a_repeated_name_counts_once_toward_the_row_limit() {
+    let state = BbmdState::new([192, 168, 1, 1], 0xBAC0);
+    let name = |host: &str| BACnetHostAddress::Name(host.into());
+    let mut table: Vec<BACnetBDTEntry> = (1..=127)
+        .map(|host| entry(ipv4([10, 0, 0, host]), Some([0xFF; 4])))
+        .collect();
+    table.push(entry(name("bbmd.example"), Some([0xFF; 4])));
+    let mut changes = BbmdChanges::default();
+
+    let mut repeated = table.clone();
+    repeated.push(entry(name("bbmd.example"), Some([0xFF; 4])));
+    changes.broadcast_distribution_table = Some(repeated);
+    state.check_value(&changes).unwrap();
+
+    table.push(entry(name("other.example"), Some([0xFF; 4])));
+    changes.broadcast_distribution_table = Some(table);
+    let error = state.check_value(&changes).unwrap_err();
+    assert!(
+        matches!(error, Error::Remote(RemoteError::Error { class, code })
+            if class == ErrorClass::PROPERTY && code == ErrorCode::VALUE_OUT_OF_RANGE),
+        "{error:?}"
+    );
 }
 
 #[test]

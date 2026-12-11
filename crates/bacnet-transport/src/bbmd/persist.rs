@@ -134,6 +134,12 @@ impl BdtFile {
         self.finished.load(Ordering::Acquire)
     }
 
+    /// How many generations [`Self::next_generation`] has handed out.
+    #[cfg(test)]
+    pub(crate) fn generations(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
     /// The generation of a table about to be saved. Take it under the BBMD
     /// lock, with the table, so generations follow the order the tables
     /// went into effect.

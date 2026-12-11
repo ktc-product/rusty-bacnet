@@ -21,16 +21,20 @@ use bacnet_time::HostClock;
 use bacnet_types::error::{DecodeError, DecodingKind, Error, Refusal};
 use bytes::BytesMut;
 
+use crate::bbmd_lookup::BbmdName;
+use crate::bip::ForeignBbmd;
 use crate::bvll::bvll_error;
 
 mod activation;
 mod forward;
+mod names;
 mod nat;
 mod persist;
 mod policy;
 mod serve;
 mod tables;
 pub(crate) use forward::Forward;
+pub(crate) use names::{BdtNames, address_rows, check_named_rows};
 use nat::NatSetting;
 pub use nat::{NatError, NatTraversal, PrivateRange};
 pub(crate) use persist::{BdtFile, PersistedNat, decode_file, write_atomically};
@@ -59,6 +63,27 @@ pub struct BdtEntry {
     /// Mask applied to the peer's address to derive the directed-broadcast address used when
     /// forwarding to it (all ones sends unicast).
     pub broadcast_mask: [u8; 4],
+}
+
+/// A BDT row as configured or written to the Network Port: the peer BBMD by
+/// B/IP address or by host name and port, and its broadcast distribution
+/// mask. A host name is looked up when the BBMD starts and when the row is
+/// activated; until it resolves, nothing is forwarded to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BdtRow {
+    /// The peer BBMD.
+    pub bbmd: ForeignBbmd,
+    /// As [`BdtEntry::broadcast_mask`].
+    pub broadcast_mask: [u8; 4],
+}
+
+impl From<BdtEntry> for BdtRow {
+    fn from(entry: BdtEntry) -> Self {
+        Self {
+            bbmd: ForeignBbmd::Address(address(entry.ip, entry.port)),
+            broadcast_mask: entry.broadcast_mask,
+        }
+    }
 }
 
 /// A Foreign Device Table entry — one registered foreign device.
@@ -270,8 +295,14 @@ pub struct BbmdState {
     /// Maps the host clock onto the core's.
     clock: HostClock,
     /// Both tables. The BDT holds this BBMD's own B/IP address: the global
-    /// one behind a NAT router, the local one otherwise.
+    /// one behind a NAT router, the local one otherwise, and each named row
+    /// that resolved to an address it can take.
     tables: Tables,
+    /// The BDT as configured or activated, host names included, without an
+    /// own row the core appended.
+    rows: Vec<BdtRow>,
+    /// The address each named row's host name last resolved to.
+    resolved: Vec<(BbmdName, SocketAddrV4)>,
     /// The B/IP address of this BBMD's socket on its own subnet.
     local: SocketAddrV4,
     /// Whether it runs behind a NAT router, and how it is reached there.
@@ -303,6 +334,8 @@ impl BbmdState {
         Self {
             clock: HostClock::centred(Instant::now()),
             tables: Tables::new(address(local_ip, local_port)),
+            rows: Vec::new(),
+            resolved: Vec::new(),
             local: address(local_ip, local_port),
             nat: NatSetting::default(),
             subnet_mask: None,
@@ -384,13 +417,20 @@ impl BbmdState {
     /// auto-inserted as `/32` when absent. An invalid or conflicting
     /// candidate returns [`Error::InvalidConfig`], and an over-capacity one
     /// [`Error::LimitReached`]; either preserves the previously committed
-    /// table exactly.
+    /// table exactly. Host names the table held go with it.
     pub fn set_bdt(&mut self, entries: Vec<BdtEntry>) -> Result<(), Error> {
         let rows: Vec<codec::BdtEntry> = entries.iter().map(codec::BdtEntry::from).collect();
         self.tables
             .bdt
             .set(BdtEntries::from_entries(&rows))
-            .map_err(bdt_error)
+            .map_err(bdt_error)?;
+        self.rows = self
+            .configured_bdt()
+            .into_iter()
+            .map(BdtRow::from)
+            .collect();
+        self.resolved.clear();
+        Ok(())
     }
 
     /// Say whether this BBMD serves a B/IP-M group (Annex J.8.3, #941):

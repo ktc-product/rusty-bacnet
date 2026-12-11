@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use super::{BipTransport, FanoutPolicy, ForeignDeviceConfig};
-use crate::bbmd::{BdtEntry, ForeignDevicePolicy, NatTraversal};
+use super::{BbmdConfig, BipTransport, FanoutPolicy, ForeignDeviceConfig};
+use crate::bbmd::{BdtRow, ForeignDevicePolicy, NatTraversal};
 
 /// How a B/IP node takes part in its network (Annex J).
 ///
@@ -53,10 +53,11 @@ pub enum BipMode {
 /// refusing foreign-device registrations and Delete-FDT-Entry requests.
 #[derive(Debug, Clone, Default)]
 pub struct BbmdOptions {
-    /// The BDT it starts with; its own row is added when missing. See
-    /// [`BipTransport::enable_bbmd`] for how a `0.0.0.0` BBMD finds its own
-    /// address in it.
-    pub bdt: Vec<BdtEntry>,
+    /// The BDT it starts with, each peer by address or host name; its own
+    /// row is added when missing. See [`BipTransport::enable_bbmd`] for how
+    /// a `0.0.0.0` BBMD finds its own address in it, and [`BdtRow`] for
+    /// host names.
+    pub bdt: Vec<BdtRow>,
     /// The terms on which it accepts foreign-device registrations. `None`
     /// refuses every one.
     pub foreign_device_policy: Option<ForeignDevicePolicy>,
@@ -83,6 +84,22 @@ pub struct BbmdOptions {
 }
 
 impl BipTransport {
+    /// [`enable_bbmd`](Self::enable_bbmd) with a BDT whose peers may be
+    /// named by host name. Each name is looked up at every `start()`, with
+    /// the resolver [`set_bbmd_resolver`](Self::set_bbmd_resolver) sets,
+    /// and its row forwards to the address found; until then, or when the
+    /// name doesn't resolve, the row forwards nowhere. A `0.0.0.0` BBMD
+    /// finds its own address among the address rows only.
+    pub fn enable_bbmd_rows(&mut self, bdt: Vec<BdtRow>) {
+        self.bbmd_config = Some(BbmdConfig {
+            initial_bdt: bdt,
+            management_acl: Vec::new(),
+            foreign_device_policy: None,
+            alone_on_subnet: false,
+            nat: None,
+        });
+    }
+
     /// Run this BBMD behind a NAT router, reached at `nat`'s global address,
     /// or, with `None`, not (Annex J.7.5). The router must port-forward the
     /// global address's UDP port to this transport's socket. The BDT then
@@ -142,7 +159,7 @@ impl BipTransport {
                 alone_on_subnet,
                 nat,
             }) => {
-                self.enable_bbmd(bdt);
+                self.enable_bbmd_rows(bdt);
                 if let Some(policy) = foreign_device_policy {
                     self.enable_foreign_device_registration(policy);
                 }

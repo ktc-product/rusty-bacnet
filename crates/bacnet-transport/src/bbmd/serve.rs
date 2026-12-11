@@ -120,6 +120,11 @@ impl BbmdState {
     /// delete naming one gets the NAK (J.5.2.1.2). A registration counts
     /// against the rate limit only once accepted.
     pub(crate) fn serve(&mut self, request: Request, now: Instant) -> Reply {
+        // The core's table holds only the rows it forwards to; the answer
+        // lists every row, a host name that didn't resolve as zeros.
+        if matches!(request, Request::ReadBdt { .. }) {
+            return Reply::BdtAck(self.wire_rows());
+        }
         if matches!(
             request,
             Request::ReadFdt { .. } | Request::DeleteFdtEntry { .. }

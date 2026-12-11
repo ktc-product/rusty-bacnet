@@ -33,7 +33,7 @@ fn foreign() -> BipMode {
 #[test]
 fn bip_builder_applies_the_mode_concretely() {
     let bbmd = BipMode::Bbmd(BbmdOptions {
-        bdt: vec![bdt_entry([127, 0, 0, 1], 47808)],
+        bdt: vec![bdt_entry([127, 0, 0, 1], 47808).into()],
         foreign_device_policy: Some(ForeignDevicePolicy::default()),
         management_acl: vec![[127, 0, 0, 1]],
         fanout_policy: FanoutPolicy::default(),
